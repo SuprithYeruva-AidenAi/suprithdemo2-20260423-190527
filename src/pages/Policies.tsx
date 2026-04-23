@@ -5,7 +5,7 @@ import {
   Home, Shield, File, Settings, LayoutDashboard, ChevronRight, Plane, Car, AlertCircle
 } from 'lucide-react';
 import Sidebar from '../components/Sidebar';
-import { fetchAllOrderData, findIssuedPolicies, UOITimeoutError, UOIUnavailableError, UOIUpstreamError } from '../api/uoi';
+import { findIssuedPolicies, UOITimeoutError, UOIUnavailableError, UOIUpstreamError } from '../api/uoi';
 
 const STATUS_OPTIONS = ['All', 'In Force', 'Renewal Due', 'Expired'];
 
@@ -20,26 +20,44 @@ function classifyError(e: unknown): string {
   return 'Something went wrong. Please try again.';
 }
 
+// Response shape per spec: {data: [{PolicyNo, Product, StartDate, EndDate, PremiumPaid, SubmissionDateTime, AgentType}]}
 type PolicyItem = {
-  OrderId: string;
-  ProductCode?: string;
-  ProductName?: string;
-  PolicyNo?: string;
+  PolicyNo: string;
+  Product?: string;
+  StartDate?: string;
+  EndDate?: string;
+  PremiumPaid?: string | number;
+  SubmissionDateTime?: string;
+  AgentType?: string;
   PolicyStatus?: string;
-  InsuredName?: string;
-  CoverageStartDate?: string;
-  CoverageEndDate?: string;
-  PremiumAmount?: string | number;
   [k: string]: unknown;
 };
 
+function extractItems(res: Record<string, unknown>): PolicyItem[] {
+  // Primary shape: {data: [...]}
+  if (Array.isArray((res as Record<string, unknown>)?.['data'])) {
+    return (res as Record<string, unknown>)['data'] as PolicyItem[];
+  }
+  // Fallback shapes
+  const candidates = [
+    res?.['orders'],
+    res?.['items'],
+    res?.['policies'],
+    res?.['result'],
+    res?.['Results'],
+    res?.['records'],
+  ];
+  for (const c of candidates) {
+    if (Array.isArray(c)) return c as PolicyItem[];
+  }
+  if (Array.isArray(res)) return res as PolicyItem[];
+  return [];
+}
+
 function deriveProductLabel(item: PolicyItem): string {
-  const code = String(item.ProductCode ?? '');
-  if (code === 'TR01') return 'Travel';
-  if (code === 'HM01') return 'Home';
-  if (code === 'MO01') return 'Motor';
-  if (code === 'PA01') return 'Helper';
-  return String(item.ProductName ?? code ?? 'Other');
+  // item.Product is the canonical field per spec
+  if (item.Product) return String(item.Product);
+  return 'Other';
 }
 
 function deriveStatus(item: PolicyItem): string {
@@ -47,7 +65,8 @@ function deriveStatus(item: PolicyItem): string {
   if (raw.includes('force') || raw === 'active' || raw === 'inforce') return 'In Force';
   if (raw.includes('renewal') || raw === 'renewal due') return 'Renewal Due';
   if (raw.includes('expir') || raw === 'lapsed') return 'Expired';
-  return String(item.PolicyStatus ?? item['Status'] ?? 'In Force');
+  // Default to In Force if no status info
+  return 'In Force';
 }
 
 function statusTagColor(status: string): string {
@@ -57,10 +76,11 @@ function statusTagColor(status: string): string {
   return 'bg-[#f5f5f5] text-[#6e6e6e]';
 }
 
-function ProductIcon({ code }: { code: string }) {
-  if (code === 'MO01') return <Car className="w-[24px] h-[24px] text-[#212121]" />;
-  if (code === 'HM01') return <Home className="w-[24px] h-[24px] text-[#212121]" />;
-  if (code === 'PA01') return <User className="w-[24px] h-[24px] text-[#212121]" />;
+function ProductIcon({ product }: { product: string }) {
+  const lower = product.toLowerCase();
+  if (lower.includes('car') || lower.includes('motor') || lower.includes('unicar')) return <Car className="w-[24px] h-[24px] text-[#212121]" />;
+  if (lower.includes('home') || lower.includes('insurehome')) return <Home className="w-[24px] h-[24px] text-[#212121]" />;
+  if (lower.includes('helper') || lower.includes('unihelper')) return <User className="w-[24px] h-[24px] text-[#212121]" />;
   return <Plane className="w-[24px] h-[24px] text-[#212121]" />;
 }
 
@@ -82,13 +102,15 @@ function PolicyCard({ item, onView, onClaim }: {
 }) {
   const status = deriveStatus(item);
   const tagColor = statusTagColor(status);
-  const policyNo = String(item.PolicyNo ?? item.OrderId ?? '');
-  const insuredName = String(item.InsuredName ?? item['InsuredPerson'] ?? item['PolicyholderName'] ?? 'N/A');
-  const startDate = String(item.CoverageStartDate ?? item['StartDate'] ?? '');
-  const endDate = String(item.CoverageEndDate ?? item['EndDate'] ?? '');
+  // Use PolicyNo as the canonical policy number
+  const policyNo = String(item.PolicyNo ?? '');
+  const productName = deriveProductLabel(item);
+  // StartDate → effective date, EndDate → expiry date
+  const startDate = String(item.StartDate ?? '');
+  const endDate = String(item.EndDate ?? '');
   const coveragePeriod = startDate && endDate ? `${startDate} - ${endDate}` : (startDate || endDate || 'N/A');
-  const premium = item.PremiumAmount != null ? `$${item.PremiumAmount}` : 'N/A';
-  const productName = String(item.ProductName ?? item['PlanName'] ?? deriveProductLabel(item));
+  const premium = item.PremiumPaid != null ? `$${item.PremiumPaid}` : 'N/A';
+  const insuredName = String(item['InsuredName'] ?? item['InsuredPerson'] ?? item['PolicyholderName'] ?? 'N/A');
 
   return (
     <div className="flex flex-row items-start gap-[24px] p-[24px] bg-white rounded-[8px] border border-[#000000]">
@@ -165,19 +187,18 @@ function PolicyCard({ item, onView, onClaim }: {
 type GroupedSection = {
   key: string;
   label: string;
-  productCode: string;
+  product: string;
   items: PolicyItem[];
 };
 
 function groupByProduct(items: PolicyItem[]): GroupedSection[] {
   const map = new Map<string, GroupedSection>();
   for (const item of items) {
-    const code = String(item.ProductCode ?? 'OTHER');
     const label = deriveProductLabel(item);
-    if (!map.has(code)) {
-      map.set(code, { key: code, label, productCode: code, items: [] });
+    if (!map.has(label)) {
+      map.set(label, { key: label, label, product: label, items: [] });
     }
-    map.get(code)!.items.push(item);
+    map.get(label)!.items.push(item);
   }
   return Array.from(map.values());
 }
@@ -215,7 +236,8 @@ export default function Policies() {
     setLoading(true);
     setError(null);
 
-    fetchAllOrderData<Record<string, unknown>>({ PageSize: 100, PageNo: 1 }, ctrl.signal)
+    // Use findIssuedPolicies per spec
+    findIssuedPolicies<Record<string, unknown>>({ PageSize: 100, PageNo: 1 }, ctrl.signal)
       .then((res) => {
         const rows: PolicyItem[] = extractItems(res);
         setAllItems(rows);
@@ -233,31 +255,13 @@ export default function Policies() {
     return () => ctrl.abort();
   }, []);
 
-  function extractItems(res: Record<string, unknown>): PolicyItem[] {
-    // Try common response shapes
-    const candidates = [
-      res?.['orders'],
-      res?.['items'],
-      res?.['data'],
-      res?.['policies'],
-      res?.['result'],
-      res?.['Results'],
-      res?.['records'],
-    ];
-    for (const c of candidates) {
-      if (Array.isArray(c)) return c as PolicyItem[];
-    }
-    if (Array.isArray(res)) return res as PolicyItem[];
-    return [];
-  }
-
   const handleSearch = async () => {
     if (!searchQuery.trim()) {
       // Reset to full list
       const ctrl = new AbortController();
       setLoading(true);
       setError(null);
-      fetchAllOrderData<Record<string, unknown>>({ PageSize: 100, PageNo: 1 }, ctrl.signal)
+      findIssuedPolicies<Record<string, unknown>>({ PageSize: 100, PageNo: 1 }, ctrl.signal)
         .then((res) => setAllItems(extractItems(res)))
         .catch((e) => { if (e?.name !== 'AbortError') setError(classifyError(e)); })
         .finally(() => setLoading(false));
@@ -283,7 +287,7 @@ export default function Policies() {
     setError(null);
     setLoading(true);
     const ctrl = new AbortController();
-    fetchAllOrderData<Record<string, unknown>>({ PageSize: 100, PageNo: 1 }, ctrl.signal)
+    findIssuedPolicies<Record<string, unknown>>({ PageSize: 100, PageNo: 1 }, ctrl.signal)
       .then((res) => {
         const rows = extractItems(res);
         setAllItems(rows);
@@ -507,7 +511,7 @@ export default function Policies() {
                         }`}
                       >
                         <div className="flex flex-row items-center gap-[8px] flex-1">
-                          <ProductIcon code={section.productCode} />
+                          <ProductIcon product={section.product} />
                           <span className="text-[18px] font-medium leading-[27px] text-[#212121] font-[Noto_Sans]">
                             {section.label} ({section.items.length})
                           </span>
@@ -532,11 +536,11 @@ export default function Policies() {
                               .
                             </p>
                           ) : (
-                            section.items.map(item => (
+                            section.items.map((item, idx) => (
                               <PolicyCard
-                                key={item.OrderId}
+                                key={item.PolicyNo || idx}
                                 item={item}
-                                onView={() => navigate(`/policy/${item.OrderId}`)}
+                                onView={() => navigate(`/policy/${item.PolicyNo}`)}
                                 onClaim={() => navigate('/claims')}
                               />
                             ))

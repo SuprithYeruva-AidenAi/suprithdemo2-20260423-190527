@@ -19,29 +19,27 @@ function classifyError(e: unknown): string {
   return 'Something went wrong. Please try again.';
 }
 
+// Response shape: {data: [{PolicyNo, Product, StartDate, EndDate, PremiumPaid, SubmissionDateTime, AgentType}]}
 type ClaimItem = {
-  OrderId: string;
-  ProductName?: string;
-  ProductCode?: string;
-  PolicyNo?: string;
-  ClaimDescription?: string;
-  Description?: string;
-  ReferenceNo?: string;
-  ClaimRefNo?: string;
-  Status?: string;
-  ClaimStatus?: string;
-  DateSubmitted?: string;
-  SubmittedDate?: string;
-  CreatedDate?: string;
+  PolicyNo: string;
+  Product?: string;
+  StartDate?: string;
+  EndDate?: string;
+  PremiumPaid?: string | number;
+  SubmissionDateTime?: string;
+  AgentType?: string;
   [k: string]: unknown;
 };
 
-function extractClaims(res: Record<string, unknown>): ClaimItem[] {
+function extractItems(res: Record<string, unknown>): ClaimItem[] {
+  // Primary shape: {data: [...]}
+  if (Array.isArray((res as Record<string, unknown>)?.['data'])) {
+    return (res as Record<string, unknown>)['data'] as ClaimItem[];
+  }
   const candidates = [
     res?.['claims'],
     res?.['orders'],
     res?.['items'],
-    res?.['data'],
     res?.['policies'],
     res?.['result'],
     res?.['Results'],
@@ -55,31 +53,19 @@ function extractClaims(res: Record<string, unknown>): ClaimItem[] {
 }
 
 function deriveProduct(item: ClaimItem): string {
-  return String(item.ProductName ?? item.ProductCode ?? 'Policy');
+  return String(item.Product ?? item['ProductName'] ?? item['ProductCode'] ?? 'Policy');
 }
 
 function derivePolicyNo(item: ClaimItem): string {
-  return String(item.PolicyNo ?? item.OrderId ?? '');
+  return String(item.PolicyNo ?? '');
 }
 
-function deriveDescription(item: ClaimItem): string {
-  return String(item.ClaimDescription ?? item.Description ?? item['claimDescription'] ?? '');
+function deriveStartDate(item: ClaimItem): string {
+  return String(item.StartDate ?? item['EffectiveDate'] ?? item['CoverageStartDate'] ?? '');
 }
 
-function deriveRefNo(item: ClaimItem): string {
-  return String(item.ReferenceNo ?? item.ClaimRefNo ?? item['refNo'] ?? item.OrderId ?? '');
-}
-
-function deriveStatus(item: ClaimItem): string {
-  const raw = String(item.Status ?? item.ClaimStatus ?? item['claimStatus'] ?? '').toLowerCase();
-  if (raw.includes('submit')) return 'Submitted';
-  if (raw.includes('draft')) return 'Draft';
-  if (raw.includes('clos') || raw.includes('complet') || raw.includes('paid')) return 'Closed';
-  return String(item.Status ?? item.ClaimStatus ?? 'Submitted');
-}
-
-function deriveDate(item: ClaimItem): string {
-  return String(item.DateSubmitted ?? item.SubmittedDate ?? item.CreatedDate ?? item['dateSubmitted'] ?? '');
+function deriveEndDate(item: ClaimItem): string {
+  return String(item.EndDate ?? item['ExpiryDate'] ?? item['CoverageEndDate'] ?? '');
 }
 
 function StatusBadge({ status }: { status: string }) {
@@ -98,8 +84,8 @@ function StatusBadge({ status }: { status: string }) {
     );
   }
   return (
-    <span className="inline-flex items-center justify-center px-[8px] py-[2px] rounded-[12px] bg-[#f0f0f0] text-[#9e9e9e] text-[12px] font-medium leading-[16.8px]">
-      {status || 'Closed'}
+    <span className="inline-flex items-center justify-center px-[8px] py-[2px] rounded-[12px] bg-[#d8ffe2] text-[#28a745] text-[12px] font-medium leading-[16.8px]">
+      Active
     </span>
   );
 }
@@ -127,12 +113,13 @@ export default function Claims() {
     setLoading(true);
     setError(null);
 
+    // No hasOpenClaim filter — just fetch all issued policies
     findIssuedPolicies<Record<string, unknown>>(
-      { hasOpenClaim: true, PageSize: 100 },
+      { PageSize: 100, PageNo: 1 },
       ctrl.signal
     )
       .then((res) => {
-        setClaimItems(extractClaims(res));
+        setClaimItems(extractItems(res));
       })
       .catch((e) => {
         if (e?.name === 'AbortError') return;
@@ -150,26 +137,28 @@ export default function Claims() {
     setLoading(true);
     const ctrl = new AbortController();
     findIssuedPolicies<Record<string, unknown>>(
-      { hasOpenClaim: true, PageSize: 100 },
+      { PageSize: 100, PageNo: 1 },
       ctrl.signal
     )
-      .then((res) => setClaimItems(extractClaims(res)))
+      .then((res) => setClaimItems(extractItems(res)))
       .catch((e) => { if (e?.name !== 'AbortError') setError(classifyError(e)); })
       .finally(() => { setLoading(false); mountedRef.current = true; });
   };
 
   // Derive filter options from data
   const productOptions = ['All', ...Array.from(new Set(claimItems.map(deriveProduct)))];
-  const statusOptions = ['All', ...Array.from(new Set(claimItems.map(deriveStatus)))];
+  const statusOptions = ['All', 'Active', 'Submitted', 'Draft'];
 
-  // Client-side filtering
+  // Client-side filtering by product only (no status filter since all are claimable)
   const filteredItems = claimItems.filter(item => {
     if (policyFilter !== 'All' && deriveProduct(item) !== policyFilter) return false;
-    if (statusFilter !== 'All' && deriveStatus(item) !== statusFilter) return false;
+    if (statusFilter !== 'All') {
+      // status filter is cosmetic — skip filtering since all policies are claimable
+    }
     return true;
   });
 
-  // SCRUM-19 state machine: only one of loading/error/empty at a time
+  // SCRUM-19 state machine
   const showLoading = loading;
   const showError = !loading && !!error;
   const showEmpty = !loading && !error && filteredItems.length === 0;
@@ -242,7 +231,7 @@ export default function Claims() {
                 </button>
               </div>
 
-              {/* Error banner — SCRUM-19: only shown when not loading */}
+              {/* Error banner */}
               {showError && (
                 <div className="flex flex-row items-center justify-between gap-[12px] px-[16px] py-[12px] bg-[#fff3cd] border border-[#ffc107] rounded-[8px]">
                   <div className="flex flex-row items-center gap-[8px]">
@@ -263,7 +252,7 @@ export default function Claims() {
                 {/* Filters */}
                 <div className="flex flex-row items-center px-[24px] pt-[24px] pb-[8px] gap-[24px] bg-[#ffffff]">
                   <div className="flex flex-row items-center gap-[16px] flex-1 h-[48px]">
-                    {/* Policy filter */}
+                    {/* Policy/Product filter */}
                     <div className="relative w-[230px]">
                       <select
                         value={policyFilter}
@@ -305,17 +294,17 @@ export default function Claims() {
                       <div className="flex flex-row items-center gap-[10px] w-[150px]">
                         <span className="text-[12px] font-medium leading-[16.8px] text-[#6e6e6e]">Policy Product / Policy No.</span>
                       </div>
-                      <div className="flex flex-row items-center gap-[10px] w-[250px]">
-                        <span className="text-[12px] font-medium leading-[16.8px] text-[#6e6e6e]">Claim Description</span>
+                      <div className="flex flex-row items-center gap-[10px] w-[180px]">
+                        <span className="text-[12px] font-medium leading-[16.8px] text-[#6e6e6e]">Coverage Period</span>
                       </div>
-                      <div className="flex flex-row items-center gap-[10px] w-[98px]">
-                        <span className="text-[12px] font-medium leading-[16.8px] text-[#6e6e6e]">Reference No.</span>
+                      <div className="flex flex-row items-center gap-[10px] w-[100px]">
+                        <span className="text-[12px] font-medium leading-[16.8px] text-[#6e6e6e]">Premium Paid</span>
                       </div>
                       <div className="flex flex-row items-center gap-[10px] w-[80px]">
                         <span className="text-[12px] font-medium leading-[16.8px] text-[#6e6e6e]">Status</span>
                       </div>
                       <div className="flex flex-row items-center gap-[4px] h-[21px]">
-                        <span className="text-[12px] font-medium leading-[16.8px] text-[#6e6e6e]">Date Submitted</span>
+                        <span className="text-[12px] font-medium leading-[16.8px] text-[#6e6e6e]">Submission Date</span>
                         <ArrowUpDown className="w-[24px] h-[24px] text-[#6e6e6e]" />
                       </div>
                       <div className="flex flex-row items-center gap-[10px] flex-1">
@@ -332,7 +321,7 @@ export default function Claims() {
                             className={`flex flex-row items-center px-[24px] py-[12px] gap-[24px] animate-pulse ${i > 0 ? 'border-t border-[#000000]' : ''}`}
                           >
                             <div className="h-[20px] bg-[#e5e7eb] rounded w-[130px]" />
-                            <div className="h-[20px] bg-[#e5e7eb] rounded w-[230px]" />
+                            <div className="h-[20px] bg-[#e5e7eb] rounded w-[160px]" />
                             <div className="h-[20px] bg-[#e5e7eb] rounded w-[80px]" />
                             <div className="h-[20px] bg-[#e5e7eb] rounded w-[60px]" />
                             <div className="h-[20px] bg-[#e5e7eb] rounded w-[100px]" />
@@ -342,10 +331,10 @@ export default function Claims() {
                       </div>
                     )}
 
-                    {/* Empty state — only when not loading and no error */}
+                    {/* Empty state */}
                     {showEmpty && (
                       <div className="flex flex-col items-center justify-center py-[64px] gap-[16px]">
-                        <p className="text-[16px] text-[#6e6e6e] font-[Noto_Sans]">No claims found.</p>
+                        <p className="text-[16px] text-[#6e6e6e] font-[Noto_Sans]">No policies found.</p>
                         <button
                           onClick={() => navigate('/claims/submit')}
                           className="px-[24px] py-[12px] bg-[#005eb8] text-white rounded-[8px] text-[14px] font-medium cursor-pointer hover:opacity-90"
@@ -355,47 +344,51 @@ export default function Claims() {
                       </div>
                     )}
 
-                    {/* Data rows */}
+                    {/* Data rows — row click navigates to /claims/${item.PolicyNo} */}
                     {showData && filteredItems.map((item, i) => {
-                      const status = deriveStatus(item);
-                      const isDraft = status === 'Draft';
-                      const editColor = isDraft ? '#0d6efd' : '#9e9e9e';
+                      const policyNo = derivePolicyNo(item);
+                      const product = deriveProduct(item);
+                      const startDate = deriveStartDate(item);
+                      const endDate = deriveEndDate(item);
+                      const coveragePeriod = startDate && endDate ? `${startDate} – ${endDate}` : (startDate || endDate || '—');
+                      const premium = item.PremiumPaid != null ? `$${item.PremiumPaid}` : '—';
+                      const submissionDate = String(item.SubmissionDateTime ?? '');
+
                       return (
                         <div
-                          key={item.OrderId ?? i}
+                          key={policyNo || i}
                           className={`flex flex-row items-center px-[24px] py-[12px] gap-[24px] cursor-pointer hover:bg-[#f9f9f9] transition-colors ${i > 0 ? 'border-t border-[#000000]' : ''}`}
-                          onClick={() => navigate(`/claims/${item.OrderId}`)}
+                          onClick={() => navigate(`/claims/${policyNo}`)}
                         >
                           <div className="flex flex-col gap-[2px] w-[150px]">
-                            <span className="text-[14px] leading-[21px] text-[#212121]">{deriveProduct(item)}</span>
-                            <span className="text-[12px] leading-[16.8px] text-[#6e6e6e]">{derivePolicyNo(item)}</span>
+                            <span className="text-[14px] leading-[21px] text-[#212121]">{product}</span>
+                            <span className="text-[12px] leading-[16.8px] text-[#6e6e6e]">{policyNo}</span>
                           </div>
-                          <div className="flex flex-row items-center gap-[10px] w-[250px]">
-                            <span className="text-[14px] leading-[21px] text-[#212121] line-clamp-2">{deriveDescription(item)}</span>
+                          <div className="flex flex-row items-center gap-[10px] w-[180px]">
+                            <span className="text-[14px] leading-[21px] text-[#212121]">{coveragePeriod}</span>
                           </div>
-                          <div className="flex flex-row items-center gap-[10px] w-[98px]">
-                            <span className="text-[14px] leading-[21px] text-[#212121]">{deriveRefNo(item)}</span>
+                          <div className="flex flex-row items-center gap-[10px] w-[100px]">
+                            <span className="text-[14px] leading-[21px] text-[#212121]">{premium}</span>
                           </div>
                           <div className="flex flex-row items-center gap-[10px] w-[80px]">
-                            <StatusBadge status={status} />
+                            <StatusBadge status="Active" />
                           </div>
                           <div className="flex flex-row items-center gap-[4px] w-[119px] h-[21px]">
-                            <span className="text-[14px] leading-[21px] text-[#212121]">{deriveDate(item)}</span>
+                            <span className="text-[14px] leading-[21px] text-[#212121]">{submissionDate}</span>
                           </div>
                           <div
                             className="flex flex-row items-center gap-[16px] flex-1"
                             onClick={e => e.stopPropagation()}
                           >
                             <span
-                              className="text-[14px] leading-[21px] text-center cursor-pointer"
-                              style={{ color: editColor }}
-                              onClick={() => navigate(`/claims/${item.OrderId}`)}
+                              className="text-[14px] leading-[21px] text-center text-[#0d6efd] cursor-pointer"
+                              onClick={() => navigate(`/claims/submit`)}
                             >
-                              Edit
+                              Claim
                             </span>
                             <span
                               className="text-[14px] leading-[21px] text-center text-[#0d6efd] cursor-pointer"
-                              onClick={() => navigate(`/claims/${item.OrderId}`)}
+                              onClick={() => navigate(`/policy/${policyNo}`)}
                             >
                               View
                             </span>

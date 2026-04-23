@@ -16,6 +16,7 @@ import {
   DashboardService,
   type DashboardModel,
   type DashboardCard,
+  type DashboardItem,
 } from '../services/dashboardService';
 import { UOITimeoutError, UOIUnavailableError, UOIUpstreamError } from '../api/uoi';
 
@@ -45,13 +46,6 @@ const REWARD_CARDS = [
     btn: 'Sign Up',
   },
 ];
-
-const PRODUCT_CODE_MAP: Record<string, string> = {
-  TR01: 'Travel',
-  HM01: 'Home',
-  MO01: 'Motor',
-  PA01: 'Helper',
-};
 
 function StatusBadge({ covered, label }: { covered: boolean; label?: string }) {
   if (covered) {
@@ -89,12 +83,32 @@ function ProductIcon({ code }: { code: string }) {
   if (code === 'MO01') return <Car className="w-[24px] h-[24px] text-[#212121]" />;
   if (code === 'HM01') return <Home className="w-[24px] h-[24px] text-[#212121]" />;
   if (code === 'PA01') return <User className="w-[24px] h-[24px] text-[#212121]" />;
-  // TR01 — plane icon fallback
   return (
     <svg className="w-[24px] h-[24px] text-[#212121]" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
       <path strokeLinecap="round" strokeLinejoin="round" d="M3.055 11H5a2 2 0 012 2v1a2 2 0 002 2 2 2 0 012 2v2.945M8 3.935V5.5A2.5 2.5 0 0010.5 8h.5a2 2 0 012 2 2 2 0 104 0 2 2 0 012-2h1.064M15 20.488V18a2 2 0 012-2h3.064" />
     </svg>
   );
+}
+
+// ── SCRUM-19 Appendix A field helpers ─────────────────────────────────────
+// Read PascalCase UOI fields from item.raw; fall back to '—' (em-dash) if missing.
+function rawPolicyNo(raw: Record<string, unknown>): string {
+  const val = raw['PolicyNo'] ?? raw['OrderId'];
+  if (val == null || val === '') return '\u2014';
+  return String(val);
+}
+
+function rawProductName(raw: Record<string, unknown>): string {
+  const val = raw['ProductName'] ?? raw['Product'];
+  if (val == null || val === '') return '\u2014';
+  return String(val);
+}
+
+function rawPolicyStatus(raw: Record<string, unknown>): string | undefined {
+  const ps = raw['PolicyStatus'];
+  if (ps === 2 || ps === '2') return 'In Force';
+  if (ps != null && ps !== '') return String(ps);
+  return undefined;
 }
 
 export default function DashboardHome() {
@@ -134,7 +148,6 @@ export default function DashboardHome() {
       .finally(() => setLoading(false));
   };
 
-  // Build coverage cards — merge service data with static product list
   const staticProducts = [
     { code: 'TR01', name: 'Travel' },
     { code: 'HM01', name: 'Home' },
@@ -153,7 +166,6 @@ export default function DashboardHome() {
         recentItems: [],
       }));
 
-  // Extra static cards not from service
   const extraCards = [
     {
       code: 'HOSP',
@@ -171,10 +183,8 @@ export default function DashboardHome() {
 
   return (
     <div className="h-screen w-full flex flex-row overflow-hidden font-[Noto_Sans]">
-      {/* Sidebar */}
       <Sidebar open={sidebarOpen} onToggle={() => setSidebarOpen(!sidebarOpen)} />
 
-      {/* Main content column */}
       <div className="flex-1 flex flex-col h-full overflow-hidden">
         {/* Header */}
         <header className="flex flex-row items-center px-[24px] py-[12px] gap-[447px] bg-white border-b border-[#000000] shrink-0">
@@ -244,7 +254,6 @@ export default function DashboardHome() {
                 Quick Actions
               </h2>
               <div className="flex flex-row gap-[20px]">
-                {/* Submit Claim */}
                 <button
                   onClick={() => navigate('/claims')}
                   className="flex-1 flex flex-col p-[16px] gap-[24px] bg-white rounded-[8px] shadow-[0px_1px_4px_0px_rgba(0,0,0,0.05)] text-left cursor-pointer hover:shadow-md transition-shadow"
@@ -262,7 +271,6 @@ export default function DashboardHome() {
                   </div>
                 </button>
 
-                {/* Buy New Policy */}
                 <button
                   onClick={() => navigate('/policies')}
                   className="flex-1 flex flex-col p-[16px] gap-[24px] bg-white rounded-[8px] shadow-[0px_1px_4px_0px_rgba(0,0,0,0.05)] text-left cursor-pointer hover:shadow-md transition-shadow"
@@ -286,7 +294,6 @@ export default function DashboardHome() {
                   </div>
                 </button>
 
-                {/* Help & Support */}
                 <button
                   onClick={() => navigate('/help')}
                   className="flex-1 flex flex-col p-[16px] gap-[24px] bg-white rounded-[8px] shadow-[0px_1px_4px_0px_rgba(0,0,0,0.05)] text-left cursor-pointer hover:shadow-md transition-shadow"
@@ -332,7 +339,6 @@ export default function DashboardHome() {
                 </button>
               </div>
 
-              {/* Coverage grid — 2 columns */}
               <div className="grid grid-cols-2 gap-[20px]">
                 {loading && !model
                   ? Array.from({ length: 4 }).map((_, i) => <CardSkeleton key={i} />)
@@ -344,14 +350,12 @@ export default function DashboardHome() {
                       />
                     ))}
 
-                {/* Extra static cards */}
                 {!loading &&
                   extraCards.map((ec) => (
                     <div
                       key={ec.code}
                       className="flex flex-col rounded-[8px] overflow-hidden shadow-[0px_1px_4px_0px_rgba(0,0,0,0.05)]"
                     >
-                      {/* Header */}
                       <div className="flex flex-row items-center gap-[8px] px-[16px] py-[16px] bg-white border-b border-[#000000] rounded-tl-[8px] rounded-tr-[8px]">
                         <div className="flex flex-row items-center gap-[8px] flex-1">
                           <User className="w-[24px] h-[24px] text-[#212121]" />
@@ -361,7 +365,6 @@ export default function DashboardHome() {
                         </div>
                         <StatusBadge covered={false} />
                       </div>
-                      {/* Body */}
                       <div className="flex-1 bg-white px-[16px] py-[16px] rounded-bl-[8px] rounded-br-[8px]">
                         <p className="text-[16px] leading-[24px] text-[#212121] font-[Noto_Sans]">
                           {ec.desc}
@@ -398,7 +401,6 @@ export default function DashboardHome() {
                       alt={rc.title}
                       className="w-[313px] h-[176px] object-cover rounded-tl-[8px] rounded-tr-[8px]"
                     />
-                    {/* Logo badge */}
                     <img
                       src={rc.logo}
                       alt="partner logo"
@@ -437,7 +439,7 @@ export default function DashboardHome() {
           {/* Footer */}
           <footer className="flex flex-row items-center justify-between px-[24px] py-[16px] bg-[#005eb8]">
             <p className="text-[14px] leading-[21px] text-white font-[Noto_Sans]">
-              Copyright © 2026 United Overseas Insurance Limited Co. Reg. No. 197100152R.
+              Copyright &copy; 2026 United Overseas Insurance Limited Co. Reg. No. 197100152R.
             </p>
             <p className="text-[14px] leading-[21px] text-right text-white font-[Noto_Sans]">
               All Rights Reserved.
@@ -457,6 +459,7 @@ function CoverageCard({
   card: DashboardCard;
   onNavigate: () => void;
 }) {
+  const navigate = useNavigate();
   const isTravelCard = card.productCode === 'TR01';
 
   return (
@@ -527,43 +530,56 @@ function CoverageCard({
           </p>
         )}
 
-        {/* Recent items */}
-        {card.recentItems.map((item) => (
-          <button
-            key={item.id}
-            onClick={onNavigate}
-            className="flex flex-row items-center px-[12px] py-[12px] gap-[4px] bg-[#f9f9f9] rounded-[12px] w-full text-left cursor-pointer hover:bg-[#f0f0f0] transition-colors"
-          >
-            <div className="flex flex-col gap-[4px] flex-1">
-              <div className="flex flex-row items-center gap-[8px]">
-                <span className="text-[14px] font-medium leading-[21px] text-[#212121] font-[Noto_Sans]">
-                  {item.title}
-                </span>
-                {item.status && (
-                  <span
-                    className={`text-[12px] font-medium px-[6px] py-[2px] rounded-full font-[Noto_Sans] ${
-                      item.status.toLowerCase().includes('force')
-                        ? 'bg-[#e6f4ea] text-[#1e7e34]'
-                        : item.status.toLowerCase().includes('expired')
-                        ? 'bg-[#fce8e6] text-[#c62828]'
-                        : item.status.toLowerCase().includes('renewal')
-                        ? 'bg-[#fff3e0] text-[#e65100]'
-                        : 'bg-[#f5f5f5] text-[#6e6e6e]'
-                    }`}
-                  >
-                    {item.status}
-                  </span>
-                )}
-              </div>
-              <span className="text-[14px] leading-[21px] text-[#6e6e6e] font-[Noto_Sans]">
-                Policy No: {item.id || 'PNF320104124A23'}
-              </span>
-            </div>
-            <ChevronRight className="w-[16px] h-[16px] text-[#212121] shrink-0" />
-          </button>
-        ))}
+        {/* Recent items — use item.raw.PolicyNo for navigation per spec */}
+        {card.recentItems.map((item: DashboardItem, idx: number) => {
+          const raw = item.raw;
+          // PolicyNo is the canonical navigation key
+          const policyNo = rawPolicyNo(raw);
+          const planName = rawProductName(raw);
+          const itemStatus = rawPolicyStatus(raw);
+          const displayTitle = planName !== '\u2014' ? planName : '\u2014';
+          // Only attach click handler when PolicyNo is present
+          const hasPolicyNo = policyNo !== '\u2014';
 
-        {/* Fallback policy rows when service has no items but card is covered */}
+          return (
+            <button
+              key={hasPolicyNo ? policyNo : idx}
+              onClick={hasPolicyNo ? () => navigate(`/policy/${policyNo}`) : undefined}
+              className={`flex flex-row items-center px-[12px] py-[12px] gap-[4px] bg-[#f9f9f9] rounded-[12px] w-full text-left transition-colors ${
+                hasPolicyNo ? 'cursor-pointer hover:bg-[#f0f0f0]' : 'cursor-default'
+              }`}
+            >
+              <div className="flex flex-col gap-[4px] flex-1">
+                <div className="flex flex-row items-center gap-[8px]">
+                  <span className="text-[14px] font-medium leading-[21px] text-[#212121] font-[Noto_Sans]">
+                    {displayTitle}
+                  </span>
+                  {itemStatus && (
+                    <span
+                      className={`text-[12px] font-medium px-[6px] py-[2px] rounded-full font-[Noto_Sans] ${
+                        itemStatus.toLowerCase().includes('force')
+                          ? 'bg-[#e6f4ea] text-[#1e7e34]'
+                          : itemStatus.toLowerCase().includes('expired')
+                          ? 'bg-[#fce8e6] text-[#c62828]'
+                          : itemStatus.toLowerCase().includes('renewal')
+                          ? 'bg-[#fff3e0] text-[#e65100]'
+                          : 'bg-[#f5f5f5] text-[#6e6e6e]'
+                      }`}
+                    >
+                      {itemStatus}
+                    </span>
+                  )}
+                </div>
+                <span className="text-[14px] leading-[21px] text-[#6e6e6e] font-[Noto_Sans]">
+                  Policy No: {policyNo}
+                </span>
+              </div>
+              <ChevronRight className="w-[16px] h-[16px] text-[#212121] shrink-0" />
+            </button>
+          );
+        })}
+
+        {/* Fallback row when covered but no items returned */}
         {card.hasCoverage && card.recentItems.length === 0 && !card.errorMessage && (
           <button
             onClick={onNavigate}
@@ -571,7 +587,7 @@ function CoverageCard({
           >
             <div className="flex flex-col gap-[4px] flex-1">
               <span className="text-[14px] leading-[21px] text-[#6e6e6e] font-[Noto_Sans]">
-                Policy No: PNF320104124A23
+                Policy No: &mdash;
               </span>
             </div>
             <ChevronRight className="w-[16px] h-[16px] text-[#212121] shrink-0" />
