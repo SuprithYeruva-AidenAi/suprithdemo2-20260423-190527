@@ -12,33 +12,73 @@ const PRODUCT_NAMES: Record<string, string> = {
   PA01: 'Helper',
 };
 
+// SCRUM-19 Appendix A: PascalCase UOI field helpers
+function deriveOrderId(r: Record<string, unknown>): string {
+  const val = r['OrderId'];
+  if (val != null && val !== '') return String(val);
+  return '';
+}
+
+function derivePolicyNo(r: Record<string, unknown>): string {
+  const val = r['PolicyNo'] ?? r['OrderId'];
+  if (val == null || val === '') return '\u2014';
+  return String(val);
+}
+
+function deriveProductName(r: Record<string, unknown>): string {
+  const val = r['ProductName'];
+  if (val == null || val === '') return '\u2014';
+  return String(val);
+}
+
+function derivePolicyStatus(r: Record<string, unknown>): string | undefined {
+  const ps = r['PolicyStatus'];
+  // Per SCRUM-19 Appendix A: PolicyStatus === 2 → "In Force"
+  if (ps === 2 || ps === '2') return 'In Force';
+  if (ps != null && ps !== '') return String(ps);
+  return undefined;
+}
+
+type PolicyRow = {
+  orderId: string;
+  policyNo: string;
+  productName: string;
+  status: string | undefined;
+  effectiveDate: string;
+  expiryDate: string;
+};
+
 export default function ProductList() {
   const { productCode = '' } = useParams<{ productCode: string }>();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [items, setItems] = useState<Array<{ id: string; title: string; status?: string }>>([]);
+  const [items, setItems] = useState<PolicyRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const loadData = (signal?: AbortSignal) => {
     if (!productCode) return;
-    const ctrl = new AbortController();
     setLoading(true);
     setError(null);
-    DashboardService.listByProduct(productCode, ctrl.signal)
-      .then((data: any) => {
-        const rows = Array.isArray(data)
-          ? data
-          : Array.isArray(data?.items)
-          ? data.items
-          : Array.isArray(data?.orders)
-          ? data.orders
+    DashboardService.listByProduct(productCode, signal)
+      .then((data: unknown) => {
+        const raw = data as Record<string, unknown>;
+        const rows: Array<Record<string, unknown>> = Array.isArray(data)
+          ? (data as Array<Record<string, unknown>>)
+          : Array.isArray(raw?.['items'])
+          ? (raw['items'] as Array<Record<string, unknown>>)
+          : Array.isArray(raw?.['orders'])
+          ? (raw['orders'] as Array<Record<string, unknown>>)
           : [];
+
         setItems(
-          rows.map((r: any) => ({
-            id: String(r.id ?? r.OrderId ?? r.policyId ?? r.proposalId ?? ''),
-            title: String(r.productName ?? r.title ?? r.policyNo ?? r.proposalNo ?? 'Policy'),
-            status: r.status ?? r.policyStatus ?? r.proposalStatus ?? undefined,
+          rows.map((r) => ({
+            orderId: deriveOrderId(r),
+            policyNo: derivePolicyNo(r),
+            productName: deriveProductName(r),
+            status: derivePolicyStatus(r),
+            effectiveDate: r['EffectiveDate'] != null ? String(r['EffectiveDate']) : '',
+            expiryDate: r['ExpiryDate'] != null ? String(r['ExpiryDate']) : '',
           }))
         );
       })
@@ -53,7 +93,13 @@ export default function ProductList() {
         else setError('Something went wrong. Please try again.');
       })
       .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    loadData(ctrl.signal);
     return () => ctrl.abort();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [productCode]);
 
   const productName = PRODUCT_NAMES[productCode] ?? productCode;
@@ -91,18 +137,7 @@ export default function ProductList() {
               <div className="flex flex-row items-center justify-between gap-[12px] px-[16px] py-[12px] bg-[#fff3cd] border border-[#ffc107] rounded-[8px]">
                 <span className="text-[14px] text-[#856404]">{error}</span>
                 <button
-                  onClick={() => {
-                    const ctrl = new AbortController();
-                    setLoading(true);
-                    setError(null);
-                    DashboardService.listByProduct(productCode, ctrl.signal)
-                      .then((data: any) => {
-                        const rows = Array.isArray(data) ? data : Array.isArray(data?.items) ? data.items : [];
-                        setItems(rows.map((r: any) => ({ id: String(r.id ?? ''), title: String(r.productName ?? r.title ?? 'Policy'), status: r.status })));
-                      })
-                      .catch(() => setError('Something went wrong. Please try again.'))
-                      .finally(() => setLoading(false));
-                  }}
+                  onClick={() => loadData()}
                   className="text-[14px] font-medium text-[#005eb8] underline cursor-pointer"
                 >
                   Retry
@@ -132,18 +167,18 @@ export default function ProductList() {
               </div>
             )}
 
-            {/* Items */}
+            {/* Items — keyed and navigated by OrderId per SCRUM-19 */}
             {!loading &&
-              items.map((item) => (
+              items.map((item, idx) => (
                 <button
-                  key={item.id}
-                  onClick={() => navigate(`/policy/${item.id}`)}
+                  key={item.orderId || idx}
+                  onClick={() => navigate(`/policy/${item.orderId}`)}
                   className="flex flex-row items-center px-[16px] py-[16px] gap-[4px] bg-white rounded-[12px] shadow-[0px_1px_4px_0px_rgba(0,0,0,0.05)] w-full text-left cursor-pointer hover:bg-[#f9f9f9] transition-colors"
                 >
                   <div className="flex flex-col gap-[4px] flex-1">
                     <div className="flex flex-row items-center gap-[8px]">
                       <span className="text-[16px] font-medium leading-[24px] text-[#212121]">
-                        {item.title}
+                        {item.productName}
                       </span>
                       {item.status && (
                         <span
@@ -152,6 +187,8 @@ export default function ProductList() {
                               ? 'bg-[#e6f4ea] text-[#1e7e34]'
                               : item.status.toLowerCase().includes('expired')
                               ? 'bg-[#fce8e6] text-[#c62828]'
+                              : item.status.toLowerCase().includes('renewal')
+                              ? 'bg-[#fff3e0] text-[#e65100]'
                               : 'bg-[#f5f5f5] text-[#6e6e6e]'
                           }`}
                         >
@@ -160,8 +197,15 @@ export default function ProductList() {
                       )}
                     </div>
                     <span className="text-[14px] leading-[21px] text-[#6e6e6e]">
-                      Policy No: {item.id || 'PNF320104124A23'}
+                      Policy No: {item.policyNo}
                     </span>
+                    {(item.effectiveDate || item.expiryDate) && (
+                      <span className="text-[13px] leading-[19px] text-[#8d8d8d]">
+                        {item.effectiveDate && item.expiryDate
+                          ? `${item.effectiveDate} – ${item.expiryDate}`
+                          : item.effectiveDate || item.expiryDate}
+                      </span>
+                    )}
                   </div>
                   <ChevronRight className="w-[16px] h-[16px] text-[#212121] shrink-0" />
                 </button>
@@ -172,7 +216,7 @@ export default function ProductList() {
         {/* Footer */}
         <footer className="flex flex-row items-center justify-between px-[24px] py-[16px] bg-[#005eb8] shrink-0">
           <p className="text-[14px] leading-[21px] text-white">
-            Copyright © 2026 United Overseas Insurance Limited Co. Reg. No. 197100152R.
+            Copyright &copy; 2026 United Overseas Insurance Limited Co. Reg. No. 197100152R.
           </p>
           <p className="text-[14px] leading-[21px] text-right text-white">All Rights Reserved.</p>
         </footer>
